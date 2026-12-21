@@ -25,12 +25,22 @@
 #include <mgba-util/platform/3ds/3ds-vfs.h>
 #include <mgba-util/threading.h>
 #include "ctr-gpu.h"
+#include "ironmon-panel.h"
+#include "ironmon/game-picker.h"
+#include "ironmon/games.h"
+#include "ironmon/tracker-host.h"
 
+#include <sys/stat.h>
 #include <3ds.h>
 #include <3ds/gpu/gx.h>
 
 mLOG_DECLARE_CATEGORY(GUI_3DS);
 mLOG_DEFINE_CATEGORY(GUI_3DS, "3DS", "gui.3ds");
+
+#include <citro2d.h>
+static int diagNoGame = 0; // ironmon-3ds test aid (ironmonDiagNoGame)
+extern int ironmonGuiDiag; // ironmon/gui-citro.c
+extern int ironmonGuiFix;
 
 static enum ScreenMode {
 	SM_PA_BOTTOM,
@@ -40,7 +50,7 @@ static enum ScreenMode {
 	SM_AF_TOP,
 	SM_SF_TOP,
 	SM_MAX
-} screenMode = SM_PA_TOP;
+} screenMode = SM_AF_TOP; // ironmon-3ds: fill the top screen height (stock mGBA: SM_PA_TOP)
 
 static enum FilterMode {
 	FM_NEAREST,
@@ -108,6 +118,8 @@ static bool interframeBlending = false;
 static bool sgbCrop = false;
 
 static bool core2;
+static bool ironmonPanelEnabled = true; // ironmon-3ds
+static char ironmonBootPath[PATH_MAX] = { 0 }; // ironmon-3ds: ROM auto-booted at startup, if any
 
 static bool _initGpu(void) {
 	if (!C3D_Init(C3D_DEFAULT_CMDBUF_SIZE)) {
@@ -147,6 +159,10 @@ static bool _initGpu(void) {
 	C3D_RenderTargetClear(upscaleBuffer, C3D_CLEAR_COLOR, 0, 0);
 	C3D_FrameEnd(0);
 
+	// ironmon-3ds: citro2d first, so mGBA's renderer state (set by ctrInitGpu) is what's left bound
+	if (!ironmonPanelInit()) {
+		return false;
+	}
 	return ctrInitGpu();
 }
 
@@ -166,6 +182,7 @@ static void _cleanup(void) {
 	C3D_TexDelete(&upscaleBufferTex);
 	C3D_TexDelete(&outputTexture[0]);
 	C3D_TexDelete(&outputTexture[1]);
+	ironmonPanelDeinit(); // ironmon-3ds
 	C3D_Fini();
 
 	ctrDeinitGpu();
@@ -296,6 +313,35 @@ static void _setup(struct mGUIRunner* runner) {
 
 	memset(outputBuffer, 0, 256 * 224 * sizeof(mColor));
 	runner->core->setVideoBuffer(runner->core, outputBuffer, 256);
+
+	// ironmon-3ds: "ironmonPanel=0" in [ports.3ds] turns the panel off (for A/B speed tests)
+	int panelSetting = 1;
+	mCoreConfigGetIntValue(&runner->config, "ironmonPanel", &panelSetting);
+	ironmonPanelEnabled = panelSetting != 0;
+	// ironmon-3ds test aids (all off by default): ironmonDiag = gui diagnostics bits (see gui-citro.h),
+	// ironmonDiagNoGame=1 skips drawing the game, ironmonDiagObjects=N re-creates citro2d with N objects per frame.
+	mCoreConfigGetIntValue(&runner->config, "ironmonDiag", &ironmonGuiDiag);
+	mCoreConfigGetIntValue(&runner->config, "ironmonDiagFix", &ironmonGuiFix);
+	mCoreConfigGetIntValue(&runner->config, "ironmonDiagNoGame", &diagNoGame);
+	int diagObjects = 0;
+	if (mCoreConfigGetIntValue(&runner->config, "ironmonDiagObjects", &diagObjects) && diagObjects > 0) {
+		C2D_Fini();
+		bool ok = C2D_Init(diagObjects);
+		mLOG(GUI_3DS, INFO, "ironmonDiagObjects=%d: %s", diagObjects, ok ? "ok" : "failed");
+	}
+	// ironmon-3ds test aid: "ironmonDiagDepthNoise=1" fills the bottom screen's depth buffer with noise, the way real
+	// hardware leaves VRAM (Azahar zeroes it), so depth-state bugs show up in the emulator too.
+	int depthNoise = 0;
+	mCoreConfigGetIntValue(&runner->config, "ironmonDiagDepthNoise", &depthNoise);
+	if (depthNoise && bottomScreen && bottomScreen->frameBuf.depthBuf) {
+		u32* d = (u32*) bottomScreen->frameBuf.depthBuf;
+		u32 x = 0x12345678;
+		size_t i;
+		for (i = 0; i < 320 * 240 * 2 / 4; ++i) {
+			x ^= x << 13; x ^= x >> 17; x ^= x << 5;
+			d[i] = x;
+		}
+	}
 
 	unsigned mode;
 	if (mCoreConfigGetUIntValue(&runner->config, "screenMode", &mode) && mode < SM_MAX) {
@@ -429,6 +475,21 @@ static void _gameUnloaded(struct mGUIRunner* runner) {
 	}
 }
 
+// ironmon-3ds: mGBA uses _gameLoaded/_gameUnloaded for pause/unpause too. These wrappers are only
+// wired to the real load/unload hooks, so the tracker starts once per game and stops before the
+// core is torn down.
+static void _gameLoadedIronmon(struct mGUIRunner* runner) {
+	_gameLoaded(runner);
+	const char* rom = ironmonBootPath[0] ? ironmonBootPath : mCoreConfigGetValue(&runner->config, "lastGame");
+	ironmonTrackerStart(runner->core, rom);
+	ironmonBootPath[0] = '\0'; // later games come from the file browser ("lastGame")
+}
+
+static void _gameUnloadedIronmon(struct mGUIRunner* runner) {
+	ironmonTrackerStop();
+	_gameUnloaded(runner);
+}
+
 static u32 _setupTex(int out, bool faded) {
 	ctrActivateTexture(&outputTexture[out]);
 	u32 color;
@@ -470,6 +531,9 @@ static u32 _setupTex(int out, bool faded) {
 }
 
 static void _drawTex(struct mCore* core, bool faded, bool both) {
+	if (diagNoGame) {
+		return;
+	}
 	unsigned screen_w, screen_h;
 	bool isWide = screenMode >= SM_PA_TOP && gfxIsWide();
 
@@ -592,6 +656,14 @@ static void _drawTex(struct mCore* core, bool faded, bool both) {
 	ctrFlushBatch();
 }
 
+// ironmon-3ds: the panel owns the bottom screen, except in screen modes that put the game there.
+static void _drawIronmonPanel(bool faded) {
+	if (!ironmonPanelEnabled || screenMode < SM_PA_TOP) {
+		return;
+	}
+	ironmonPanelDraw(bottomScreen, faded);
+}
+
 static void _prepareForFrame(struct mGUIRunner* runner) {
 	UNUSED(runner);
 	activeOutputTexture ^= 1;
@@ -613,7 +685,15 @@ static void _drawFrame(struct mGUIRunner* runner, bool faded) {
 		mAudioBufferClear(runner->core->getAudioBuffer(runner->core));
 	}
 
+	// ironmon-3ds: one tracker step per emulated frame (faded = pause-menu redraw, not a new frame)
 	_drawTex(runner->core, faded, interframeBlending);
+	// ironmon-3ds: the tracker step (and its canvas drawing) runs AFTER the game is drawn. Run before it, right after
+	// the mid-frame C3D_SyncDisplayTransfer above, every canvas redraw after the first came out warped on a real New
+	// 3DS (verified 2026-12-20 with on-device canvas dumps; Azahar never showed it). Cause inside the GPU not known.
+	if (!faded) {
+		ironmonTrackerFrame();
+	}
+	_drawIronmonPanel(faded);
 }
 
 static void _drawScreenshot(struct mGUIRunner* runner, const mColor* pixels, unsigned width, unsigned height, bool faded) {
@@ -637,15 +717,66 @@ static void _drawScreenshot(struct mGUIRunner* runner, const mColor* pixels, uns
 				GX_TRANSFER_OUT_TILED(1) | GX_TRANSFER_FLIP_VERT(1));
 
 	_drawTex(runner->core, faded, false);
+	_drawIronmonPanel(faded);
+}
+
+// ironmon-3ds: load path into the running core, replacing the current ROM (same steps mGUIRun uses).
+static bool _ironmonLoadInto(struct mCore* core, const char* path) {
+	struct VFile* rom = mDirectorySetOpenPath(&core->dirs, path, core->isROM);
+	if (!rom || !mCorePreloadVFCB(core, rom, NULL, NULL)) { // preload closes rom
+		return false;
+	}
+	mCoreAutoloadSave(core);
+	core->reset(core);
+	return true;
+}
+
+// ironmon-3ds: the tracker asked for another ROM (client.openrom, New Run). The tracker's Lua state keeps running,
+// as in BizHawk. The new file is checked before unloading; if loading still fails, the old ROM is reloaded.
+static void _ironmonPollRomSwitch(struct mGUIRunner* runner) {
+	const char* request = ironmonTrackerTakeRomSwitch();
+	if (!request || !runner->core) {
+		return;
+	}
+	char path[PATH_MAX];
+	strncpy(path, request, sizeof(path) - 1);
+	path[sizeof(path) - 1] = '\0';
+	struct mCore* core = runner->core;
+	struct VFile* probe = VFileOpen(path, O_RDONLY);
+	bool valid = probe && core->isROM(probe);
+	if (probe) {
+		probe->close(probe);
+	}
+	if (!valid) {
+		ironmonTrackerRomSwitched(core, path, false);
+		return;
+	}
+	char previous[PATH_MAX] = { 0 };
+	if (ironmonTrackerCurrentRom()) {
+		strncpy(previous, ironmonTrackerCurrentRom(), sizeof(previous) - 1);
+	}
+	core->unloadROM(core);
+	if (_ironmonLoadInto(core, path)) {
+		ironmonTrackerRomSwitched(core, path, true);
+		return;
+	}
+	bool restored = previous[0] && _ironmonLoadInto(core, previous);
+	ironmonTrackerRomSwitched(core, path, false);
+	if (!restored) {
+		GUIShowMessageBox(&runner->params, GUI_MESSAGE_BOX_OK, 240, "New ROM failed to load, and the old one too.");
+	}
 }
 
 static uint16_t _pollGameInput(struct mGUIRunner* runner) {
 	UNUSED(runner);
 
+	_ironmonPollRomSwitch(runner); // ironmon-3ds: New Run ROM switch, between frames
+	ironmonTrackerPollKeyboard(); // ironmon-3ds: pop-up text entry, outside the GPU frame
 	hidScanInput();
 	uint32_t activeKeys = hidKeysHeld();
 	uint16_t keys = mInputMapKeyBits(&runner->core->inputMap, _3DS_INPUT, activeKeys, 0);
 	keys |= (activeKeys >> 24) & 0xF0;
+	keys |= (uint16_t) ironmonTrackerScriptedGameKeys(); // ironmon-3ds: touch-script testing aid
 	return keys;
 }
 
@@ -829,11 +960,26 @@ THREAD_ENTRY _core2Test(void* context) {
 int main(int argc, char* argv[]) {
 	char initialPath[PATH_MAX] = { 0 };
 	if (argc > 1) {
-		strncpy(initialPath, argv[1], sizeof(PATH_MAX));
+		// ironmon-3ds: upstream passed sizeof(PATH_MAX) (= 4 bytes), truncating the path
+		strncpy(initialPath, argv[1], sizeof(initialPath) - 1);
 	} else {
 		u8 hmac[0x20];
 		memset(hmac, 0, sizeof(hmac));
 		APT_ReceiveDeliverArg(initialPath, sizeof(initialPath), hmac, NULL, NULL);
+	}
+	// ironmon-3ds: with no ROM handed to us, look at the player's games (/ironmon/boot.gba + /ironmon/games). One game:
+	// boot its current seed (or the clean ROM). Several: the launch picker chooses, once the GPU is up (below).
+	static struct IronmonGame ironmonGames[IRONMON_GAMES_MAX];
+	int ironmonGameCount = 0;
+	if (initialPath[0] != '/') {
+		ironmonGamesMigrate();
+		ironmonGameCount = ironmonGamesList(ironmonGames, IRONMON_GAMES_MAX);
+		if (ironmonGameCount == 1) {
+			ironmonGameBootPath(&ironmonGames[0], initialPath, sizeof(initialPath));
+		}
+	}
+	if (initialPath[0] == '/') {
+		strncpy(ironmonBootPath, initialPath, sizeof(ironmonBootPath) - 1);
 	}
 
 	rotation.d.sample = _sampleRotation;
@@ -881,7 +1027,10 @@ int main(int argc, char* argv[]) {
 	u8 model = 0;
 	cfguInit();
 	CFGU_GetSystemModel(&model);
-	if (model != CFG_MODEL_2DS) {
+	// ironmon-3ds: /ironmon/no-wide on the SD card keeps the top screen in normal 400px mode.
+	// For emulators (Azahar) that don't display mGBA's 800px wide mode correctly.
+	struct stat noWide;
+	if (model != CFG_MODEL_2DS && stat("/ironmon/no-wide", &noWide) != 0) {
 		gfxSetWide(true);
 	}
 	cfguExit();
@@ -890,6 +1039,16 @@ int main(int argc, char* argv[]) {
 		outputTexture[0].data = NULL;
 		_cleanup();
 		return 1;
+	}
+
+	if (ironmonGameCount >= 2) { // ironmon-3ds: launch picker
+		int chosen = ironmonGamePicker(topScreen, bottomScreen, ironmonGames, ironmonGameCount);
+		if (chosen < 0) {
+			_cleanup();
+			return 0;
+		}
+		ironmonGameBootPath(&ironmonGames[chosen], initialPath, sizeof(initialPath));
+		strncpy(ironmonBootPath, initialPath, sizeof(ironmonBootPath) - 1);
 	}
 
 	C3D_TexSetWrap(&upscaleBufferTex, GPU_CLAMP_TO_EDGE, GPU_CLAMP_TO_EDGE);
@@ -989,7 +1148,7 @@ int main(int argc, char* argv[]) {
 				.title = "Screen mode",
 				.data = GUI_V_S("screenMode"),
 				.submenu = 0,
-				.state = SM_PA_TOP,
+				.state = SM_AF_TOP,
 				.validStates = (const char*[]) {
 					"Pixel-Accurate/Bottom",
 					"Aspect-Ratio Fit/Bottom",
@@ -1046,8 +1205,8 @@ int main(int argc, char* argv[]) {
 #endif
 		.setup = _setup,
 		.teardown = NULL,
-		.gameLoaded = _gameLoaded,
-		.gameUnloaded = _gameUnloaded,
+		.gameLoaded = _gameLoadedIronmon,     // ironmon-3ds
+		.gameUnloaded = _gameUnloadedIronmon, // ironmon-3ds
 		.prepareForFrame = _prepareForFrame,
 		.drawFrame = _drawFrame,
 		.drawScreenshot = _drawScreenshot,

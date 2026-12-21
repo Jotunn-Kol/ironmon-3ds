@@ -57,7 +57,6 @@ bool ctrInitGpu(void) {
 	if (res < 0) {
 		return false;
 	}
-	C3D_BindProgram(&uiProgram);
 	GSH_FVEC_projectionMtx = shaderInstanceGetUniformLocation(uiProgram.geometryShader, "projectionMtx");
 	GSH_FVEC_textureMtx = shaderInstanceGetUniformLocation(uiProgram.geometryShader, "textureMtx");
 
@@ -67,6 +66,13 @@ bool ctrInitGpu(void) {
 		return false;
 	}
 
+	ctrRestoreState();
+	return true;
+}
+
+// ironmon-3ds: moved out of ctrInitGpu unchanged so it can be re-applied mid-frame.
+void ctrRestoreState(void) {
+	C3D_BindProgram(&uiProgram);
 	C3D_CullFace(GPU_CULL_NONE);
 	C3D_DepthTest(false, GPU_ALWAYS, GPU_WRITE_ALL);
 	C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_SRC_ALPHA, GPU_ONE_MINUS_SRC_ALPHA, GPU_SRC_ALPHA, GPU_ONE_MINUS_SRC_ALPHA);
@@ -84,7 +90,13 @@ bool ctrInitGpu(void) {
 	BufInfo_Init(bufInfo);
 	BufInfo_Add(bufInfo, ctrVertexBuffer, sizeof(struct ctrUIVertex), 4, 0x3210);
 
-	return true;
+	// Another renderer may have changed any tex env stage; reset all of them to pass-through and
+	// forget the bound texture so the next ctrActivateTexture() rebuilds stages 0-2.
+	int i;
+	for (i = 0; i < 6; ++i) {
+		C3D_TexEnvInit(C3D_GetTexEnv(i));
+	}
+	activeTexture = NULL;
 }
 
 void ctrDeinitGpu(void) {

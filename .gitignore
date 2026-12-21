@@ -32,3 +32,6 @@ version.c
 # Runtime generated cruft
 *.sav
 *.ss0
+
+# ironmon-3ds build output
+/build-3ds/

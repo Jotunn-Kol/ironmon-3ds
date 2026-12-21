@@ -15,9 +15,9 @@ set(OS_DEFINES _GNU_SOURCE COLOR_16_BIT COLOR_5_6_5 FIXED_ROM_BUFFER IOAPI_NO_64
 
 include_directories(${CMAKE_CURRENT_BINARY_DIR})
 if(${CMAKE_BUILD_TYPE} STREQUAL Debug OR ${CMAKE_BUILD_TYPE} STREQUAL RelWithDebInfo)
-	list(APPEND OS_LIB citro3dd ctrud)
+	list(APPEND OS_LIB $ENV{DEVKITPRO}/portlibs/3ds/lib/libgif.a citro2dd citro3dd ctrud) # ironmon-3ds: + giflib, citro2d
 else()
-	list(APPEND OS_LIB citro3d ctru)
+	list(APPEND OS_LIB $ENV{DEVKITPRO}/portlibs/3ds/lib/libgif.a citro2d citro3d ctru) # ironmon-3ds: + giflib, citro2d
 endif()
 set(OS_SRC
 	${PROJECT_SOURCE_DIR}/src/util/memory.c
@@ -45,7 +45,48 @@ list(APPEND GUI_SRC
 
 	${CMAKE_CURRENT_SOURCE_DIR}/gui-font.c
 	${CMAKE_CURRENT_SOURCE_DIR}/ctr-gpu.c
-	${CMAKE_CURRENT_SOURCE_DIR}/ctr-gpu.h)
+	${CMAKE_CURRENT_SOURCE_DIR}/ctr-gpu.h
+	${CMAKE_CURRENT_SOURCE_DIR}/ironmon-panel.c
+	${CMAKE_CURRENT_SOURCE_DIR}/ironmon-panel.h
+	${CMAKE_CURRENT_SOURCE_DIR}/ironmon/bizhawk-shim.c
+	${CMAKE_CURRENT_SOURCE_DIR}/ironmon/tracker-host.c
+	${CMAKE_CURRENT_SOURCE_DIR}/ironmon/gui-citro.c
+	${CMAKE_CURRENT_SOURCE_DIR}/ironmon/image-load.c
+	${CMAKE_CURRENT_SOURCE_DIR}/ironmon/games.c
+	${CMAKE_CURRENT_SOURCE_DIR}/ironmon/game-picker.c)
+
+# ironmon-3ds: vendored Lua 5.4 (src/third-party/lua, MIT), minus the standalone lua/luac programs
+set(IRONMON_LUA_DIR ${PROJECT_SOURCE_DIR}/src/third-party/lua/src)
+file(GLOB IRONMON_LUA_SRC ${IRONMON_LUA_DIR}/*.c)
+list(REMOVE_ITEM IRONMON_LUA_SRC ${IRONMON_LUA_DIR}/lua.c ${IRONMON_LUA_DIR}/luac.c)
+set_source_files_properties(${IRONMON_LUA_SRC} PROPERTIES COMPILE_FLAGS "-w")
+list(APPEND GUI_SRC ${IRONMON_LUA_SRC})
+# BEFORE: devkitPro's portlibs ship Lua 5.1 headers that must not shadow ours.
+# Build with -DUSE_LUA=OFF so mGBA's own (unused here) scripting doesn't link Lua 5.1 too.
+include_directories(BEFORE ${IRONMON_LUA_DIR})
+# ironmon-3ds: the forms.* pop-up layer is Lua (ironmon/forms.lua), embedded as a C array at build time
+set(IRONMON_GEN_DIR ${CMAKE_CURRENT_BINARY_DIR}/ironmon-gen)
+add_custom_command(OUTPUT ${IRONMON_GEN_DIR}/forms-lua.h
+	COMMAND ${CMAKE_COMMAND} -E make_directory ${IRONMON_GEN_DIR}
+	COMMAND ${CMAKE_COMMAND} -DIN=${CMAKE_CURRENT_SOURCE_DIR}/ironmon/forms.lua -DOUT=${IRONMON_GEN_DIR}/forms-lua.h
+		-DNAME=IRONMON_FORMS_LUA -P ${CMAKE_CURRENT_SOURCE_DIR}/ironmon/embed-lua.cmake
+	DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/ironmon/forms.lua ${CMAKE_CURRENT_SOURCE_DIR}/ironmon/embed-lua.cmake)
+list(APPEND GUI_SRC ${IRONMON_GEN_DIR}/forms-lua.h)
+include_directories(${IRONMON_GEN_DIR})
+# ironmon-3ds: native UPR ZX 4.6.1 randomizer port (New Run), GPL-3.0 (ironmon/randomizer). Its data files (offsets,
+# text table, IPS patches, custom names; copied from the jar) are embedded; Java double semantics need no FMA fusion.
+set(IRONMON_RND_DIR ${CMAKE_CURRENT_SOURCE_DIR}/ironmon/randomizer)
+file(GLOB IRONMON_RND_SRC ${IRONMON_RND_DIR}/upr-*.c)
+list(APPEND IRONMON_RND_SRC ${IRONMON_RND_DIR}/jrandom.c)
+set_source_files_properties(${IRONMON_RND_SRC} PROPERTIES COMPILE_FLAGS "-ffp-contract=off")
+file(GLOB_RECURSE IRONMON_RND_DATA ${IRONMON_RND_DIR}/data/*)
+add_custom_command(OUTPUT ${IRONMON_GEN_DIR}/randomizer-data.h
+	COMMAND ${CMAKE_COMMAND} -E make_directory ${IRONMON_GEN_DIR}
+	COMMAND ${CMAKE_COMMAND} -DDIR=${IRONMON_RND_DIR}/data -DOUT=${IRONMON_GEN_DIR}/randomizer-data.h
+		-P ${IRONMON_RND_DIR}/embed-data.cmake
+	DEPENDS ${IRONMON_RND_DATA} ${IRONMON_RND_DIR}/embed-data.cmake)
+list(APPEND GUI_SRC ${IRONMON_RND_SRC} ${CMAKE_CURRENT_SOURCE_DIR}/ironmon/randomizer-host.c
+	${IRONMON_GEN_DIR}/randomizer-data.h)
 
 set_source_files_properties(
 	${CMAKE_CURRENT_BINARY_DIR}/icons.c

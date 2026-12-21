@@ -24,5 +24,8 @@ void ctrAddRect(u32 color, s16 x, s16 y, s16 u, s16 v, s16 w, s16 h);
 void ctrFlushBatch(void);
 void ctrStartFrame(void);
 void ctrEndFrame(void);
+// ironmon-3ds: re-applies this renderer's GPU state (shader, vertex layout, blending, tex env)
+// after another renderer (citro2d) has drawn in the same frame.
+void ctrRestoreState(void);
 
 #endif

@@ -1,6 +1,6 @@
 BasicInfo:
-  Title                   : "${PROJECT_NAME}"
-  ProductCode             : "CTR-P-MGBA"
+  Title                   : "Ironmon 3DS" # ironmon-3ds: own title, so installing never replaces stock mGBA
+  ProductCode             : "CTR-P-IRON"
   Logo                    : Homebrew # Nintendo / Licensed / Distributed / iQue / iQueForSystem / Homebrew
 
 #RomFs:
@@ -9,7 +9,7 @@ BasicInfo:
 
 TitleInfo:
   Category                : Application
-  UniqueId                : 0xD721
+  UniqueId                : 0xF1A30 # ironmon-3ds (mGBA is 0xD721)
 
 Option:
   UseOnSD                 : true # true if App is to be installed to SD
@@ -166,6 +166,7 @@ AccessControlInfo:
    - news:u
    - nwm::UDS
    - ptm:u
+   - ps:ps # ironmon-3ds: PS_GenerateRandomBytes for New Run seeds (RandomSource.pickSeed)
    - pxi:dev
    - soc:U
    - ssl:C
