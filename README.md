@@ -1,6 +1,10 @@
-# Ironmon 3DS
+# Ironmon 3DS: IronMON on a physical Nintendo 3DS
 
-Play **IronMON** on a (modded) Nintendo 3DS: the Game Boy Advance Pokémon game on the top screen, the
+> **For real 3DS hardware.** This is a homebrew app you install on your own (modded) 3DS, New 3DS or 2DS.
+> It is not a PC program and not a setup for PC emulators: on a PC, use BizHawk and the regular
+> [Ironmon Tracker](https://github.com/besteon/Ironmon-Tracker).
+
+Play **IronMON** on a physical (modded) Nintendo 3DS: the Game Boy Advance Pokémon game on the top screen, the
 [Ironmon Tracker](https://github.com/besteon/Ironmon-Tracker) on the touch screen, and **New Run** making a
 fresh Kaizo seed right on the 3DS. No PC, Java or BizHawk needed once it is set up.
 
@@ -10,6 +14,12 @@ Ironmon Tracker Lua script through a small BizHawk-compatible layer, plus a buil
 
 > **No games are included.** You need your own legally obtained ROMs. This project is not affiliated with
 > Nintendo, Game Freak, The Pokémon Company, the IronMON community, or the Ironmon Tracker authors.
+
+<p align="center">
+  <img src="docs/new-3ds-photo.jpg" alt="A New 3DS running Ironmon 3DS: a Pokémon game on the top screen, the Ironmon Tracker with the touch strip on the bottom screen" width="360">
+  <br>
+  <em>Running on a New 3DS: the game on top, the Ironmon Tracker on the touch screen.</em>
+</p>
 
 ## Features
 
