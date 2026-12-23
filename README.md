@@ -4,7 +4,7 @@
 > It is not a PC program and not a setup for PC emulators: on a PC, use BizHawk and the regular
 > [Ironmon Tracker](https://github.com/besteon/Ironmon-Tracker).
 
-Play **IronMON** on a physical (modded) Nintendo 3DS: the Game Boy Advance Pokémon game on the top screen, the
+Play **IronMON** on your Nintendo 3DS: the Pokémon game on the top screen, the
 [Ironmon Tracker](https://github.com/besteon/Ironmon-Tracker) on the touch screen, and **New Run** making a
 fresh Kaizo seed right on the 3DS. No PC, Java or BizHawk needed once it is set up.
 
